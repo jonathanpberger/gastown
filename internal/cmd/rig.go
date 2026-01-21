@@ -404,6 +404,38 @@ func runRigAdd(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Commit beads infrastructure files in mayor clone if any exist.
+	// This prevents dirty git trees from accumulating.
+	mayorRigPath := filepath.Join(townRoot, name, "mayor", "rig")
+	mayorGit := git.NewGit(mayorRigPath)
+	mayorStatus, err := mayorGit.Status()
+	if err == nil && !mayorStatus.Clean {
+		fmt.Printf("  Committing beads infrastructure...\n")
+		// Add infrastructure files (ignore errors for files that don't exist)
+		_ = mayorGit.Add(".beads/")
+		_ = mayorGit.Add("AGENTS.md")
+		_ = mayorGit.Add(".gitattributes")
+
+		// Check if anything was staged
+		stagedStatus, _ := mayorGit.Status()
+		if stagedStatus != nil && !stagedStatus.Clean {
+			if err := mayorGit.Commit("Add beads infrastructure."); err != nil {
+				fmt.Printf("  %s Could not commit beads infrastructure: %v\n", style.Warning.Render("!"), err)
+			} else {
+				fmt.Printf("   ✓ Committed beads infrastructure\n")
+
+				// Push if remote is configured
+				if _, remoteErr := mayorGit.RemoteURL("origin"); remoteErr == nil {
+					if pushErr := mayorGit.Push("origin", "HEAD", false); pushErr != nil {
+						fmt.Printf("  %s Could not push beads infrastructure: %v\n", style.Warning.Render("!"), pushErr)
+					} else {
+						fmt.Printf("   ✓ Pushed beads infrastructure to origin\n")
+					}
+				}
+			}
+		}
+	}
+
 	elapsed := time.Since(startTime)
 
 	// Read default branch from rig config
