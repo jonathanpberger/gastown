@@ -30,6 +30,7 @@ var beadsExemptCommands = map[string]bool{
 	"version":    true,
 	"help":       true,
 	"completion": true,
+	"update":     true,
 }
 
 // Commands exempt from the town root branch warning.
@@ -41,6 +42,7 @@ var branchCheckExemptCommands = map[string]bool{
 	"doctor":     true, // Used to fix the problem
 	"install":    true, // Initial setup
 	"git-init":   true, // Git setup
+	"update":     true, // Binary update
 }
 
 // persistentPreRun runs before every command.
