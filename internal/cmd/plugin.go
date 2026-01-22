@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/steveyegge/gastown/internal/config"
@@ -17,12 +18,13 @@ import (
 
 // Plugin command flags
 var (
-	pluginListJSON    bool
-	pluginShowJSON    bool
-	pluginRunForce    bool
-	pluginRunDryRun   bool
-	pluginHistoryJSON bool
+	pluginListJSON     bool
+	pluginShowJSON     bool
+	pluginRunForce     bool
+	pluginRunDryRun    bool
+	pluginHistoryJSON  bool
 	pluginHistoryLimit int
+	pluginStatusJSON   bool
 )
 
 var pluginCmd = &cobra.Command{
@@ -113,6 +115,24 @@ Examples:
 	RunE: runPluginHistory,
 }
 
+var pluginStatusCmd = &cobra.Command{
+	Use:   "status <name>",
+	Short: "Check plugin state",
+	Long: `Show the current state of a plugin.
+
+Displays:
+  - Plugin location and gate type
+  - Whether the gate is currently open or closed
+  - Last execution time and result
+  - For cooldown gates: time remaining until cooldown expires
+
+Examples:
+  gt plugin status rebuild-gt
+  gt plugin status rebuild-gt --json`,
+	Args: cobra.ExactArgs(1),
+	RunE: runPluginStatus,
+}
+
 func init() {
 	// List subcommand flags
 	pluginListCmd.Flags().BoolVar(&pluginListJSON, "json", false, "Output as JSON")
@@ -128,11 +148,15 @@ func init() {
 	pluginHistoryCmd.Flags().BoolVar(&pluginHistoryJSON, "json", false, "Output as JSON")
 	pluginHistoryCmd.Flags().IntVar(&pluginHistoryLimit, "limit", 10, "Maximum number of runs to show")
 
+	// Status subcommand flags
+	pluginStatusCmd.Flags().BoolVar(&pluginStatusJSON, "json", false, "Output as JSON")
+
 	// Add subcommands
 	pluginCmd.AddCommand(pluginListCmd)
 	pluginCmd.AddCommand(pluginShowCmd)
 	pluginCmd.AddCommand(pluginRunCmd)
 	pluginCmd.AddCommand(pluginHistoryCmd)
+	pluginCmd.AddCommand(pluginStatusCmd)
 
 	rootCmd.AddCommand(pluginCmd)
 }
@@ -501,6 +525,177 @@ func runPluginHistory(cmd *cobra.Command, args []string) error {
 			resultStyle.Render(resultIcon),
 			run.CreatedAt.Format("2006-01-02 15:04"),
 			style.Dim.Render(run.ID))
+	}
+
+	return nil
+}
+
+// PluginStatus represents the runtime state of a plugin for JSON output.
+type PluginStatus struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Location    string `json:"location"`
+	RigName     string `json:"rig_name,omitempty"`
+	Path        string `json:"path"`
+	GateType    string `json:"gate_type"`
+	GateOpen    bool   `json:"gate_open"`
+	GateReason  string `json:"gate_reason,omitempty"`
+	LastRun     *struct {
+		Time   string `json:"time"`
+		Result string `json:"result"`
+		ID     string `json:"id"`
+	} `json:"last_run,omitempty"`
+	CooldownRemaining string `json:"cooldown_remaining,omitempty"`
+}
+
+func runPluginStatus(cmd *cobra.Command, args []string) error {
+	name := args[0]
+
+	scanner, townRoot, err := getPluginScanner()
+	if err != nil {
+		return err
+	}
+
+	p, err := scanner.GetPlugin(name)
+	if err != nil {
+		return err
+	}
+
+	recorder := plugin.NewRecorder(townRoot)
+
+	// Get last run
+	lastRun, err := recorder.GetLastRun(name)
+	if err != nil {
+		// Log warning but continue
+		fmt.Fprintf(os.Stderr, "Warning: querying last run: %v\n", err)
+	}
+
+	// Determine gate type
+	gateType := plugin.GateManual
+	if p.Gate != nil && p.Gate.Type != "" {
+		gateType = p.Gate.Type
+	}
+
+	// Check gate status
+	gateOpen := true
+	gateReason := ""
+	cooldownRemaining := ""
+
+	if gateType == plugin.GateCooldown && p.Gate != nil {
+		duration := p.Gate.Duration
+		if duration == "" {
+			duration = "1h"
+		}
+		count, err := recorder.CountRunsSince(name, duration)
+		if err == nil && count > 0 {
+			gateOpen = false
+			gateReason = fmt.Sprintf("ran %d time(s) within %s cooldown", count, duration)
+
+			// Calculate remaining cooldown time if we have a last run
+			if lastRun != nil {
+				parsedDuration, err := parseDuration(duration)
+				if err == nil {
+					remaining := lastRun.CreatedAt.Add(parsedDuration).Sub(time.Now())
+					if remaining > 0 {
+						cooldownRemaining = formatDuration(remaining)
+					}
+				}
+			}
+		}
+	} else if gateType == plugin.GateManual {
+		gateOpen = false
+		gateReason = "manual trigger only"
+	}
+
+	if pluginStatusJSON {
+		return outputPluginStatusJSON(p, gateType, gateOpen, gateReason, lastRun, cooldownRemaining)
+	}
+
+	return outputPluginStatusText(p, gateType, gateOpen, gateReason, lastRun, cooldownRemaining)
+}
+
+func outputPluginStatusJSON(p *plugin.Plugin, gateType plugin.GateType, gateOpen bool, gateReason string, lastRun *plugin.PluginRunBead, cooldownRemaining string) error {
+	status := PluginStatus{
+		Name:              p.Name,
+		Description:       p.Description,
+		Location:          string(p.Location),
+		RigName:           p.RigName,
+		Path:              p.Path,
+		GateType:          string(gateType),
+		GateOpen:          gateOpen,
+		GateReason:        gateReason,
+		CooldownRemaining: cooldownRemaining,
+	}
+
+	if lastRun != nil {
+		status.LastRun = &struct {
+			Time   string `json:"time"`
+			Result string `json:"result"`
+			ID     string `json:"id"`
+		}{
+			Time:   lastRun.CreatedAt.Format(time.RFC3339),
+			Result: string(lastRun.Result),
+			ID:     lastRun.ID,
+		}
+	}
+
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(status)
+}
+
+func outputPluginStatusText(p *plugin.Plugin, gateType plugin.GateType, gateOpen bool, gateReason string, lastRun *plugin.PluginRunBead, cooldownRemaining string) error {
+	fmt.Printf("%s %s\n", style.Bold.Render("Plugin:"), p.Name)
+
+	if p.Description != "" {
+		fmt.Printf("%s %s\n", style.Bold.Render("Description:"), p.Description)
+	}
+
+	locStr := string(p.Location)
+	if p.RigName != "" {
+		locStr = fmt.Sprintf("%s (%s)", p.Location, p.RigName)
+	}
+	fmt.Printf("%s %s\n", style.Bold.Render("Location:"), locStr)
+	fmt.Printf("%s %s\n", style.Bold.Render("Gate type:"), gateType)
+
+	fmt.Println()
+
+	// Gate status
+	if gateOpen {
+		fmt.Printf("%s Gate is %s\n", style.Success.Render("●"), style.Success.Render("OPEN"))
+	} else {
+		fmt.Printf("%s Gate is %s\n", style.Warning.Render("○"), style.Warning.Render("CLOSED"))
+		if gateReason != "" {
+			fmt.Printf("  %s\n", style.Dim.Render(gateReason))
+		}
+		if cooldownRemaining != "" {
+			fmt.Printf("  %s %s\n", style.Dim.Render("Reopens in:"), cooldownRemaining)
+		}
+	}
+
+	fmt.Println()
+
+	// Last run
+	fmt.Printf("%s\n", style.Bold.Render("Last run:"))
+	if lastRun == nil {
+		fmt.Printf("  %s\n", style.Dim.Render("Never run"))
+	} else {
+		resultStyle := style.Success
+		resultIcon := "✓"
+		if lastRun.Result == plugin.ResultFailure {
+			resultStyle = style.Error
+			resultIcon = "✗"
+		} else if lastRun.Result == plugin.ResultSkipped {
+			resultStyle = style.Dim
+			resultIcon = "○"
+		}
+
+		ago := formatTimeAgo(lastRun.CreatedAt.Format(time.RFC3339))
+		fmt.Printf("  %s %s %s\n",
+			resultStyle.Render(resultIcon),
+			lastRun.CreatedAt.Format("2006-01-02 15:04"),
+			style.Dim.Render(fmt.Sprintf("(%s)", ago)))
+		fmt.Printf("  %s %s\n", style.Dim.Render("Result:"), lastRun.Result)
 	}
 
 	return nil
