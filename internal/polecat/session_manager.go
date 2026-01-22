@@ -244,6 +244,8 @@ func (m *SessionManager) Start(polecat string, opts SessionStartOptions) error {
 }
 
 // Stop terminates a polecat session.
+// When force=true, uses KillSessionWithProcesses to ensure all descendant
+// processes (Chrome, Rails, MCP servers, etc.) are killed, preventing orphans.
 func (m *SessionManager) Stop(polecat string, force bool) error {
 	sessionID := m.SessionName(polecat)
 
@@ -267,6 +269,15 @@ func (m *SessionManager) Stop(polecat string, force bool) error {
 	if !force {
 		_ = m.tmux.SendKeysRaw(sessionID, "C-c")
 		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Force mode: kill all descendant processes explicitly to prevent orphans.
+	// Some processes (Chrome, MCP servers) ignore SIGHUP from tmux kill-session.
+	if force {
+		if err := m.tmux.KillSessionWithProcesses(sessionID); err != nil {
+			return fmt.Errorf("killing session with processes: %w", err)
+		}
+		return nil
 	}
 
 	if err := m.tmux.KillSession(sessionID); err != nil {
