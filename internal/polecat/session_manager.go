@@ -170,6 +170,12 @@ func (m *SessionManager) Start(polecat string, opts SessionStartOptions) error {
 		return fmt.Errorf("ensuring runtime settings: %w", err)
 	}
 
+	// Install shared MCP config if proxies are running
+	if err := runtime.EnsureMCPConfig(polecatsDir); err != nil {
+		// Non-fatal: polecat can still work with default MCP config
+		_ = err
+	}
+
 	// Build startup command first
 	command := opts.Command
 	if command == "" {

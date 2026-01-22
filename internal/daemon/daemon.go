@@ -23,6 +23,7 @@ import (
 	"github.com/steveyegge/gastown/internal/deacon"
 	"github.com/steveyegge/gastown/internal/events"
 	"github.com/steveyegge/gastown/internal/feed"
+	"github.com/steveyegge/gastown/internal/mcpproxy"
 	"github.com/steveyegge/gastown/internal/polecat"
 	"github.com/steveyegge/gastown/internal/refinery"
 	"github.com/steveyegge/gastown/internal/rig"
@@ -44,6 +45,7 @@ type Daemon struct {
 	cancel        context.CancelFunc
 	curator       *feed.Curator
 	convoyWatcher *ConvoyWatcher
+	mcpProxy      *mcpproxy.Manager
 
 	// Mass death detection: track recent session deaths
 	deathsMu     sync.Mutex
@@ -151,6 +153,11 @@ func (d *Daemon) Run() error {
 	} else {
 		d.logger.Println("Convoy watcher started")
 	}
+
+	// Start shared MCP proxy servers
+	d.mcpProxy = mcpproxy.NewManager(d.config.TownRoot)
+	d.mcpProxy.SetLogger(d.logger)
+	d.startMCPProxies()
 
 	// Initial heartbeat
 	d.heartbeat(state)
@@ -594,6 +601,12 @@ func (d *Daemon) shutdown(state *State) error { //nolint:unparam // error return
 		d.logger.Println("Convoy watcher stopped")
 	}
 
+	// Stop MCP proxies
+	if d.mcpProxy != nil {
+		d.mcpProxy.StopAll()
+		d.logger.Println("MCP proxies stopped")
+	}
+
 	state.Running = false
 	if err := SaveState(d.config.TownRoot, state); err != nil {
 		d.logger.Printf("Warning: failed to save final state: %v", err)
@@ -922,5 +935,29 @@ Manual intervention may be required.`,
 	cmd.Dir = d.config.TownRoot
 	if err := cmd.Run(); err != nil {
 		d.logger.Printf("Warning: failed to notify witness of crashed polecat: %v", err)
+	}
+}
+
+// startMCPProxies starts shared MCP proxy servers.
+// These proxies allow multiple Claude sessions to share the same MCP server
+// containers, reducing memory usage and startup time.
+func (d *Daemon) startMCPProxies() {
+	servers := mcpproxy.DefaultServers()
+	if len(servers) == 0 {
+		d.logger.Println("No MCP proxy servers configured (GITHUB_PERSONAL_ACCESS_TOKEN not set)")
+		return
+	}
+
+	started := 0
+	for _, server := range servers {
+		if err := d.mcpProxy.Start(server); err != nil {
+			d.logger.Printf("Warning: failed to start MCP proxy for %s: %v", server.Name, err)
+			continue
+		}
+		started++
+	}
+
+	if started > 0 {
+		d.logger.Printf("Started %d shared MCP proxy server(s)", started)
 	}
 }

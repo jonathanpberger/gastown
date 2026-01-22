@@ -8,9 +8,34 @@ import (
 
 	"github.com/steveyegge/gastown/internal/claude"
 	"github.com/steveyegge/gastown/internal/config"
+	"github.com/steveyegge/gastown/internal/mcpproxy"
 	"github.com/steveyegge/gastown/internal/opencode"
 	"github.com/steveyegge/gastown/internal/tmux"
 )
+
+// EnsureMCPConfig installs shared MCP server configuration to a workspace.
+// This configures Claude to use shared MCP proxies instead of spawning containers.
+func EnsureMCPConfig(workDir string) error {
+	// Check if shared MCP proxies are available by looking for proxy ports
+	servers := make(map[string]string)
+
+	// GitHub MCP proxy
+	if mcpproxy.IsProxyRunning(mcpproxy.DefaultGitHubPort) {
+		servers["github"] = mcpproxy.GetSSEURLForPort(mcpproxy.DefaultGitHubPort)
+	}
+
+	// Chrome DevTools MCP proxy
+	if mcpproxy.IsProxyRunning(mcpproxy.DefaultChromePort) {
+		servers["chrome-devtools"] = mcpproxy.GetSSEURLForPort(mcpproxy.DefaultChromePort)
+	}
+
+	if len(servers) == 0 {
+		// No shared proxies running, don't install config
+		return nil
+	}
+
+	return mcpproxy.InstallWorkspaceConfig(workDir, servers)
+}
 
 // EnsureSettingsForRole installs runtime hook settings when supported.
 func EnsureSettingsForRole(workDir, role string, rc *config.RuntimeConfig) error {
